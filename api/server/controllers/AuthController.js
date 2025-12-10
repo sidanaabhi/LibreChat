@@ -61,9 +61,37 @@ const resetPasswordController = async (req, res) => {
 
 const refreshController = async (req, res) => {
   const refreshToken = req.headers.cookie ? cookies.parse(req.headers.cookie).refreshToken : null;
-  const token_provider = req.headers.cookie
-    ? cookies.parse(req.headers.cookie).token_provider
-    : null;
+  if (!refreshToken && process.env.FORWARD_AUTH_HEADER) {
+    let forwardedUserName
+    const headerName = process.env.FORWARD_AUTH_HEADER.toLowerCase()
+    if (req.headers.hasOwnProperty(headerName)) {
+      forwardedUserName = req.headers[headerName];
+    } else {
+      return res.status(500).send('FORWARD_AUTH_HEADER('+headerName+') not provided');
+    }
+    // If user doesn't exist, register them
+    let user = await User.findOne({ username: forwardedUserName }, '_id').lean();
+    if (!user) {
+      //determine if this is the first registered user (not counting anonymous_user)
+      const isFirstRegisteredUser = (await User.countDocuments({})) === 0;
+      const newUser = await new User({
+        provider: 'local',
+        email: forwardedUserName + '@local.none',
+        password: crypto.randomBytes(Math.ceil(10)).toString('hex'),
+        name: forwardedUserName,
+        username: forwardedUserName,
+        avatar: null,
+        role: isFirstRegisteredUser ? 'ADMIN' : 'USER',
+      });
+      const salt = bcrypt.genSaltSync(10);
+      const hash = bcrypt.hashSync(newUser.password, salt);
+      newUser.password = hash;
+      await newUser.save();
+    }
+    user = await User.findOne({ username: forwardedUserName }, '_id').lean();
+    const token = await setAuthTokens(user._id, res);
+    return res.status(200).send({ token, user });
+  }
   if (!refreshToken) {
     return res.status(200).send('Refresh token not provided');
   }
